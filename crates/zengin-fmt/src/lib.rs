@@ -5,6 +5,7 @@ pub mod account_transfer;
 pub mod account_transfer_result;
 mod fixed;
 pub mod general_transfer;
+pub mod kana;
 pub mod payment_notice;
 pub mod payroll_transfer;
 pub mod transfer_account_inquiry;
@@ -609,5 +610,14 @@ mod tests {
 
             let _ = super::parse(&input);
         }
+    }
+
+    #[test]
+    fn kana_conversion_output_is_writable_as_jis() {
+        let mut file = sample_jis_file();
+        file.details[0].payer_name = crate::kana::to_zengin_kana("やまだ　たろう").unwrap();
+        let encoded = to_bytes(&file, OutputFormat::readable()).unwrap();
+        let decoded = parse_account_transfer(&encoded).unwrap();
+        assert_eq!(decoded.details[0].payer_name, "ﾔﾏﾀﾞ ﾀﾛｳ");
     }
 }
