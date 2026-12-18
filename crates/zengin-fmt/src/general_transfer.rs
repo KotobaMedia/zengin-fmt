@@ -583,6 +583,16 @@ mod tests {
     }
 
     #[test]
+    fn roundtrips_recipient_name_with_wo() {
+        let mut file = sample_file();
+        file.details[0].recipient_name = crate::kana::NameField::GeneralTransferRecipient
+            .convert("アヲイ")
+            .unwrap();
+        let encoded = to_bytes(&file, OutputFormat::canonical()).unwrap();
+        assert_eq!(parse(&encoded).unwrap().details[0].recipient_name, "ｱｦｲ");
+    }
+
+    #[test]
     fn roundtrips_general_transfer() {
         let file = sample_file();
         let encoded = to_bytes(&file, OutputFormat::readable()).unwrap();

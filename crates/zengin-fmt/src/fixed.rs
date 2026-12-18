@@ -254,7 +254,8 @@ pub(crate) fn validate_text_value(
     field: &'static str,
     value: &str,
 ) -> Result<(), Error> {
-    if value.is_empty() {
+    // The parser strips trailing padding, so an all-space field is empty on read.
+    if value.trim_end_matches(' ').is_empty() {
         return Err(Error::InvalidField {
             record,
             field,
