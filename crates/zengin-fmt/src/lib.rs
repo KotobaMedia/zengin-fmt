@@ -615,9 +615,25 @@ mod tests {
     #[test]
     fn kana_conversion_output_is_writable_as_jis() {
         let mut file = sample_jis_file();
-        file.details[0].payer_name = crate::kana::to_zengin_kana("やまだ　たろう").unwrap();
+        file.details[0].payer_name = crate::kana::NameField::AccountTransferPayer
+            .convert("やまだ　たろう")
+            .unwrap();
         let encoded = to_bytes(&file, OutputFormat::readable()).unwrap();
         let decoded = parse_account_transfer(&encoded).unwrap();
         assert_eq!(decoded.details[0].payer_name, "ﾔﾏﾀﾞ ﾀﾛｳ");
+    }
+
+    #[test]
+    fn rejects_padding_only_required_names_on_write() {
+        let mut file = sample_jis_file();
+        file.details[0].payer_name = crate::kana::to_zengin_kana("　 ").unwrap();
+        assert!(matches!(
+            to_bytes(&file, OutputFormat::canonical()),
+            Err(Error::InvalidField {
+                record: "detail",
+                field: "payer_name",
+                ..
+            })
+        ));
     }
 }

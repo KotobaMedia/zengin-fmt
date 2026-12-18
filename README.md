@@ -29,26 +29,33 @@
 
 `振込入金通知` は PDF 上では 120 バイトではなく 200 バイトのフォーマット A/B として定義されています。この crate ではその定義どおりに扱います。
 
-`Jis` のテキスト項目は Unicode では半角カナとして保持します。たとえば wire 上の JIS8 バイト列は、Rust 側では `"ﾔﾏﾀﾞﾀﾛｳ"` のような `String` として扱えます。JIS8 の対象外である全角カナ・ひらがな・漢字は、この実装ではまだ書き出しできません。
+`Jis` のテキスト項目は Unicode では半角カナとして保持します。たとえば wire 上の JIS8 バイト列は、Rust 側では `"ﾔﾏﾀﾞﾀﾛｳ"` のような `String` として扱えます。全角カナ・ひらがな・漢字は JIS8 の対象外なので、そのままでは書き出せません。
 
 ## 全角カナ・ひらがなの変換
 
-業務システムの名前は全角カナやひらがなであることが多いため、`zengin_fmt::kana::to_zengin_kana` で全銀フォーマットに書き込める半角カナに変換できます。
+名義は書き出す前に `zengin_fmt::kana` で変換できます。`to_bytes` は名義の変換や項目ごとの使用文字の判定を自動では行いません。
 
 - ひらがな・全角カタカナ → 半角カタカナ（濁点・半濁点は `ﾞ` `ﾟ` に分解）
 - 小書き文字（`ャ` `ッ` など）→ 大きい文字（`ﾔ` `ﾂ`）
 - 全角英数字 → 半角、英小文字 → 英大文字
 - 長音記号 → `-`、全角スペース → 半角スペース
 
+[全銀協仕様書の付録1・注1](https://www.zenginkyo.or.jp/fileadmin/res/abstract/efforts/system/jba_protocol_pc.pdf#page=179) に従い、名義に使える記号は `(` `)` `-` `.` の4種類です。半角スペースも使えます。`to_zengin_kana` と `is_zengin_text` は預金口座振替の預金者名と同じ規則で `ｦ` を除外します。総合振込の受取人名には `NameField::GeneralTransferRecipient` を使ってください。
+
 ```rust
-use zengin_fmt::kana::{is_zengin_text, to_zengin_kana};
+use zengin_fmt::kana::{NameField, is_zengin_text, to_zengin_kana};
 
 assert_eq!(to_zengin_kana("やまだ　たろう")?, "ﾔﾏﾀﾞ ﾀﾛｳ");
 assert_eq!(to_zengin_kana("キョウト ショウジ")?, "ｷﾖｳﾄ ｼﾖｳｼﾞ");
 assert!(is_zengin_text("ｶ)ﾈﾛｷ"));
+assert!(NameField::AccountTransferPayer.convert("アヲイ").is_err());
+assert_eq!(NameField::GeneralTransferRecipient.convert("アヲイ")?, "ｱｦｲ");
+assert!(to_zengin_kana("ヤマダ／タロウ").is_err());
 assert!(to_zengin_kana("山田").is_err()); // 漢字は変換できない
 # Ok::<(), zengin_fmt::kana::KanaError>(())
 ```
+
+桁数に合わせて切り詰める場合は `NameField::convert_truncated` を使います。濁点・半濁点が収まらない場合は直前のカナも除くため、たとえば `ガギ` を3バイトに収めると `ｶﾞ` になります。必須項目が空文字やスペースだけの場合は書き出し時にエラーになります。
 
 ## 使い方
 

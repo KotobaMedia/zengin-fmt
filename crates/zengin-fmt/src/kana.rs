@@ -1,25 +1,21 @@
-//! 全銀フォーマットで使える半角カナへの変換。
+//! 全銀フォーマットの名義用半角カナへの変換。
 //!
-//! 受取人名・依頼人名などの JIS8 項目には、半角カナ・英大文字・数字と一部の記号しか
-//! 書き込めません。一方、業務システムが持っている名前は全角カナやひらがな、
-//! 全角英数字であることがほとんどです。[`to_zengin_kana`] はそれらを
-//! 全銀で使える文字に変換します。
+//! [全銀協仕様書の付録1・注1](https://www.zenginkyo.or.jp/fileadmin/res/abstract/efforts/system/jba_protocol_pc.pdf#page=179)
+//! に従い、名義に使える文字を業務・項目ごとに判定します。関数形式では
+//! 預金口座振替の預金者名の規則を使います。総合振込の受取人名には
+//! [`NameField::GeneralTransferRecipient`] を指定すると `ｦ` も使えます。
 //!
 //! - ひらがな・全角カタカナ → 半角カタカナ（濁点・半濁点は `ﾞ` `ﾟ` に分解）
 //! - 小書き文字（`ァ` `ッ` `ャ` など）→ 大きい文字（`ｱ` `ﾂ` `ﾔ`）
-//! - 全角英数字・記号 → 半角、英小文字 → 英大文字
-//! - 長音記号・各種ダッシュ → `-`、全角スペース → 半角スペース
-//! - `、` → `,`、`。` `・` → `.`、`「」` → `｢｣`、`￥` → `\`（JIS8 では `¥`）
-//!
-//! 変換できない文字（漢字など）があればエラーになります。
+//! - 全角英数字・括弧 → 半角、英小文字 → 英大文字
+//! - 長音記号・各種ダッシュ → `-`、全角スペース → 半角スペース、`。` `・` → `.`
 //!
 //! ```
-//! use zengin_fmt::kana::to_zengin_kana;
+//! use zengin_fmt::kana::{NameField, to_zengin_kana};
 //!
 //! assert_eq!(to_zengin_kana("ヤマダ　タロウ").unwrap(), "ﾔﾏﾀﾞ ﾀﾛｳ");
-//! assert_eq!(to_zengin_kana("きょうと しょうじ").unwrap(), "ｷﾖｳﾄ ｼﾖｳｼﾞ");
-//! assert_eq!(to_zengin_kana("ｶ)ﾈﾛｷ").unwrap(), "ｶ)ﾈﾛｷ");
-//! assert_eq!(to_zengin_kana("ＡＢＣ　ｓｈｏｐ").unwrap(), "ABC SHOP");
+//! assert_eq!(NameField::GeneralTransferRecipient.convert("アヲイ").unwrap(), "ｱｦｲ");
+//! assert!(NameField::AccountTransferPayer.convert("アヲイ").is_err());
 //! assert!(to_zengin_kana("山田").is_err());
 //! ```
 
@@ -49,12 +45,12 @@ impl std::error::Error for KanaError {}
 const FULL_BASE: &str =
     "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン";
 const HALF_BASE: &str = "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜｦﾝ";
-const VOICED: &str = "ガギグゲゴザジズゼゾダヂヅデドバビブベボ";
-const VOICED_BASE: &str = "カキクケコサシスセソタチツテトハヒフヘホ";
+const VOICED: &str = "ガギグゲゴザジズゼゾダヂヅデドバビブベボヴヷヸヹヺ";
+const VOICED_BASE: &str = "ｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾊﾋﾌﾍﾎｳﾜｲｴｦ";
 const SEMI_VOICED: &str = "パピプペポ";
-const SEMI_VOICED_BASE: &str = "ハヒフヘホ";
+const SEMI_VOICED_BASE: &str = "ﾊﾋﾌﾍﾎ";
 const SMALL: &str = "ァィゥェォッャュョヮヵヶ";
-const SMALL_BASE: &str = "アイウエオツヤユヨワカケ";
+const SMALL_BASE: &str = "ｱｲｳｴｵﾂﾔﾕﾖﾜｶｹ";
 const HALF_SMALL: &str = "ｧｨｩｪｫｯｬｭｮ";
 const HALF_SMALL_BASE: &str = "ｱｲｳｴｵﾂﾔﾕﾖ";
 
@@ -68,66 +64,107 @@ fn lookup(table: &str, base: &str, c: char) -> Option<char> {
         .and_then(|i| base.chars().nth(i))
 }
 
-/// 全角カタカナ1文字（清音）を半角に。
-fn half_base(c: char) -> Option<char> {
-    lookup(FULL_BASE, HALF_BASE, c)
+/// 名義の用途。店舗名や EDI 情報には別の文字制限があります。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameField {
+    /// 預金口座振替の預金者名（`account_transfer::Detail::payer_name`）。
+    AccountTransferPayer,
+    /// 総合振込の受取人名（`general_transfer::Detail::recipient_name`）。
+    GeneralTransferRecipient,
 }
 
-/// 全銀フォーマットの JIS8 項目で一般に使える文字か。
-///
-/// 半角カナ（小書きを除く）・`ﾞ` `ﾟ`・英大文字・数字・半角スペースと、
-/// 記号 `( ) - . / , \ ｢ ｣`（`\` は JIS8 では `¥`）を使える文字とします。
-/// 金融機関によっては、さらに制限がある場合があります。
+impl NameField {
+    /// 変換後の文字がこの名義に使用できるか判定します。
+    pub fn is_valid_char(self, c: char) -> bool {
+        match c {
+            'ｦ' => self == Self::GeneralTransferRecipient,
+            'ｱ'..='ﾝ' | DAKUTEN | HANDAKUTEN => true,
+            '0'..='9' | 'A'..='Z' | ' ' | '(' | ')' | '-' | '.' => true,
+            _ => false,
+        }
+    }
+
+    /// 文字種のみを判定します。必須項目の空欄や桁数は書き出し時に検査されます。
+    pub fn is_valid_text(self, text: &str) -> bool {
+        text.chars().all(|c| self.is_valid_char(c))
+    }
+
+    /// 名義を半角カナに変換します。変換後は JIS8 で1文字1バイトです。
+    pub fn convert(self, input: &str) -> Result<String, KanaError> {
+        let mut out = String::with_capacity(input.len());
+        for (index, ch) in input.chars().enumerate() {
+            let (base, mark) = convert_char(ch);
+            if !self.is_valid_char(base) {
+                return Err(KanaError { ch, index });
+            }
+            out.push(base);
+            if let Some(mark) = mark {
+                out.push(mark);
+            }
+        }
+        Ok(out)
+    }
+
+    /// 入力全体を変換後、JIS8 で `width` バイト以内に切り詰めます。
+    /// カナと濁点・半濁点の間で切れる場合は、直前のカナも除きます。
+    pub fn convert_truncated(self, input: &str, width: usize) -> Result<String, KanaError> {
+        let mut converted = self.convert(input)?;
+        if let Some((end, next)) = converted.char_indices().nth(width) {
+            converted.truncate(end);
+            if matches!(next, DAKUTEN | HANDAKUTEN)
+                && converted.ends_with(|c| matches!(c, 'ｦ' | 'ｱ'..='ﾝ'))
+            {
+                converted.pop();
+            }
+        }
+        Ok(converted)
+    }
+}
+
+/// 預金口座振替の預金者名で使える文字か判定します。
 pub fn is_zengin_char(c: char) -> bool {
-    matches!(c,
-        '0'..='9' | 'A'..='Z' | ' '
-        | '(' | ')' | '-' | '.' | '/' | ',' | '\\'
-        | '｢' | '｣'
-        | 'ｦ' | 'ｱ'..='ﾝ' | 'ﾞ' | 'ﾟ'
-    )
+    NameField::AccountTransferPayer.is_valid_char(c)
 }
 
-/// 文字列がすべて [`is_zengin_char`] の文字か。
+/// 文字列がすべて [`is_zengin_char`] の文字か判定します。
 pub fn is_zengin_text(s: &str) -> bool {
-    s.chars().all(is_zengin_char)
+    NameField::AccountTransferPayer.is_valid_text(s)
 }
 
-/// 1文字を変換して `out` に追加する。変換できなければ `false`。
-fn push_converted(c: char, out: &mut String) -> bool {
-    // ひらがな → カタカナ
+/// 預金口座振替の預金者名を半角カナに変換します。他の用途は [`NameField`] を参照してください。
+pub fn to_zengin_kana(input: &str) -> Result<String, KanaError> {
+    NameField::AccountTransferPayer.convert(input)
+}
+
+/// [`to_zengin_kana`] の結果を JIS8 で `width` バイト以内に切り詰めます。
+/// カナと濁点・半濁点は一緒に扱います。
+pub fn to_zengin_kana_truncated(input: &str, width: usize) -> Result<String, KanaError> {
+    NameField::AccountTransferPayer.convert_truncated(input, width)
+}
+
+// 変換後に用途ごとの文字制限を判定できるよう、基底文字と濁点・半濁点を返す。
+fn convert_char(c: char) -> (char, Option<char>) {
     let c = match c {
         '\u{3041}'..='\u{3096}' => char::from_u32(c as u32 + 0x60).unwrap_or(c),
         _ => c,
     };
 
-    if let Some(h) = half_base(c) {
-        out.push(h);
-        return true;
+    if let Some(base) = lookup(FULL_BASE, HALF_BASE, c) {
+        return (base, None);
     }
     if let Some(base) = lookup(VOICED, VOICED_BASE, c) {
-        out.push(half_base(base).expect("voiced base is in table"));
-        out.push(DAKUTEN);
-        return true;
+        return (base, Some(DAKUTEN));
     }
     if let Some(base) = lookup(SEMI_VOICED, SEMI_VOICED_BASE, c) {
-        out.push(half_base(base).expect("semi-voiced base is in table"));
-        out.push(HANDAKUTEN);
-        return true;
+        return (base, Some(HANDAKUTEN));
     }
-    if let Some(base) = lookup(SMALL, SMALL_BASE, c) {
-        out.push(half_base(base).expect("small base is in table"));
-        return true;
-    }
-    if let Some(h) = lookup(HALF_SMALL, HALF_SMALL_BASE, c) {
-        out.push(h);
-        return true;
+    if let Some(base) =
+        lookup(SMALL, SMALL_BASE, c).or_else(|| lookup(HALF_SMALL, HALF_SMALL_BASE, c))
+    {
+        return (base, None);
     }
 
     let mapped = match c {
-        'ヴ' => {
-            out.push('ｳ');
-            DAKUTEN
-        }
         'ヰ' => 'ｲ',
         'ヱ' => 'ｴ',
         // 濁点・半濁点（結合文字・単独文字・半角）
@@ -137,48 +174,14 @@ fn push_converted(c: char, out: &mut String) -> bool {
         'ー' | 'ｰ' | '‐' | '‑' | '‒' | '–' | '—' | '―' | '−' | '─' | '－' => {
             '-'
         }
-        // 句読点・括弧
-        '、' | '､' => ',',
         '。' | '｡' | '・' | '･' => '.',
-        '「' | '｢' => '｢',
-        '」' | '｣' => '｣',
-        '￥' | '¥' => '\\',
         // 空白
         '\u{3000}' | '\t' => ' ',
         // 全角 ASCII → 半角
         '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
         _ => c,
     };
-    let mapped = mapped.to_ascii_uppercase();
-    if is_zengin_char(mapped) {
-        out.push(mapped);
-        true
-    } else {
-        false
-    }
-}
-
-/// 全銀フォーマットで使える半角カナ文字列に変換します。
-///
-/// 変換後の文字はすべて JIS8 で1バイトなので、項目の桁数との比較には
-/// `chars().count()` が使えます。
-pub fn to_zengin_kana(input: &str) -> Result<String, KanaError> {
-    let mut out = String::with_capacity(input.len());
-    for (index, ch) in input.chars().enumerate() {
-        if !push_converted(ch, &mut out) {
-            return Err(KanaError { ch, index });
-        }
-    }
-    Ok(out)
-}
-
-/// [`to_zengin_kana`] の結果を `width` 文字に切り詰めます（項目の桁数に合わせる用途）。
-///
-/// 濁点・半濁点の直前で切れる場合も、文字数どおりに切ります
-/// （`ｶﾞ` が `ｶ` だけになることがあります）。
-pub fn to_zengin_kana_truncated(input: &str, width: usize) -> Result<String, KanaError> {
-    let converted = to_zengin_kana(input)?;
-    Ok(converted.chars().take(width).collect())
+    (mapped.to_ascii_uppercase(), None)
 }
 
 #[cfg(test)]
@@ -204,7 +207,23 @@ mod tests {
         assert_eq!(to_zengin_kana("パピプペポ").unwrap(), "ﾊﾟﾋﾟﾌﾟﾍﾟﾎﾟ");
         assert_eq!(to_zengin_kana("ヴァイオリン").unwrap(), "ｳﾞｱｲｵﾘﾝ");
         assert_eq!(to_zengin_kana("ゔぁ").unwrap(), "ｳﾞｱ");
-        assert_eq!(to_zengin_kana("ヲ").unwrap(), "ｦ");
+    }
+
+    #[test]
+    fn wo_depends_on_the_name_field() {
+        let recipient = NameField::GeneralTransferRecipient;
+        let payer = NameField::AccountTransferPayer;
+        assert!(recipient.is_valid_text("ｱｦｲ"));
+        assert!(!payer.is_valid_text("ｱｦｲ"));
+        assert!(!is_zengin_char('ｦ'));
+        for ch in ['ヲ', 'を', 'ｦ'] {
+            let name = format!("ア{ch}イ");
+            assert_eq!(recipient.convert(&name).unwrap(), "ｱｦｲ");
+            assert_eq!(payer.convert(&name), Err(KanaError { ch, index: 1 }));
+            assert!(to_zengin_kana(&name).is_err());
+        }
+        assert_eq!(recipient.convert_truncated("アヲイ", 2).unwrap(), "ｱｦ");
+        assert!(payer.convert_truncated("アヲイ", 1).is_err());
     }
 
     #[test]
@@ -224,16 +243,54 @@ mod tests {
     }
 
     #[test]
+    fn voiced_kana_are_consistent_across_unicode_forms() {
+        for (composed, decomposed, expected) in [
+            ("ヷ", "ワ\u{3099}", "ﾜﾞ"),
+            ("ヸ", "ヰ\u{3099}", "ｲﾞ"),
+            ("ヹ", "ヱ\u{3099}", "ｴﾞ"),
+            ("ヺ", "ヲ\u{3099}", "ｦﾞ"),
+        ] {
+            for input in [composed, decomposed] {
+                assert_eq!(
+                    NameField::GeneralTransferRecipient.convert(input).unwrap(),
+                    expected
+                );
+                if composed == "ヺ" {
+                    assert!(to_zengin_kana(input).is_err());
+                } else {
+                    assert_eq!(to_zengin_kana(input).unwrap(), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn ascii_and_symbols() {
         assert_eq!(to_zengin_kana("ＡＢＣ　ｓｈｏｐ").unwrap(), "ABC SHOP");
         assert_eq!(to_zengin_kana("ｶ)ﾈﾛｷ ﾗﾎﾞ").unwrap(), "ｶ)ﾈﾛｷ ﾗﾎﾞ");
         assert_eq!(to_zengin_kana("（カ）サンプル").unwrap(), "(ｶ)ｻﾝﾌﾟﾙ");
         assert_eq!(to_zengin_kana("コーポ・ネロキ").unwrap(), "ｺ-ﾎﾟ.ﾈﾛｷ");
+        assert_eq!(to_zengin_kana("（Ａ）－１２３。").unwrap(), "(A)-123.");
+    }
+
+    #[test]
+    fn rejects_disallowed_name_symbols_before_and_after_width_conversion() {
         assert_eq!(
-            to_zengin_kana("「テスト」、１２３。").unwrap(),
-            "｢ﾃｽﾄ｣,123."
+            to_zengin_kana("ヤマダ／タロウ"),
+            Err(KanaError {
+                ch: '／', index: 3
+            })
         );
-        assert_eq!(to_zengin_kana("￥").unwrap(), "\\");
+        for field in [
+            NameField::AccountTransferPayer,
+            NameField::GeneralTransferRecipient,
+        ] {
+            assert!(field.is_valid_text("()-. "));
+            for ch in "/,\\｢｣／，＼「」、､￥¥".chars() {
+                assert!(!field.is_valid_char(ch));
+                assert!(field.convert(&ch.to_string()).is_err(), "{ch}");
+            }
+        }
     }
 
     #[test]
@@ -262,7 +319,15 @@ mod tests {
 
     #[test]
     fn truncation() {
-        assert_eq!(to_zengin_kana_truncated("ガギグ", 3).unwrap(), "ｶﾞｷ");
+        assert_eq!(to_zengin_kana_truncated("ガギグ", 3).unwrap(), "ｶﾞ");
+        assert_eq!(to_zengin_kana_truncated("ガ", 0).unwrap(), "");
+        assert_eq!(to_zengin_kana_truncated("ガ", 1).unwrap(), "");
+        assert_eq!(to_zengin_kana_truncated("ガ", 2).unwrap(), "ｶﾞ");
+        for ending in ["ガ", "カ\u{3099}", "ｶﾞ", "パ", "ハ\u{309A}", "ﾊﾟ"] {
+            let prefix = "A".repeat(29);
+            let name = format!("{prefix}{ending}");
+            assert_eq!(to_zengin_kana_truncated(&name, 30).unwrap(), prefix);
+        }
         assert_eq!(to_zengin_kana_truncated("アイ", 30).unwrap(), "ｱｲ");
     }
 }
